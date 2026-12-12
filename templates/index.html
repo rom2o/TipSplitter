@@ -177,11 +177,9 @@
     }
 
     /* ── Staff multi-week totals ── */
-    .range-controls { display: flex; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
-    .range-controls select {
-      flex: 1; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px;
-      font-size: 15px; background: var(--bg); color: var(--text);
-    }
+    .range-controls { padding: 12px 14px 4px; border-bottom: 1px solid var(--border); }
+    .range-controls-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; margin-bottom: 6px; }
+    .range-week-row { padding-left: 14px; }
 
     /* ── History ── */
     .history-item {
@@ -406,14 +404,10 @@
           <span class="wk" id="range-label"></span>
         </div>
         <div class="range-controls">
-          <select id="range-staff" onchange="loadStaffRange()"></select>
-          <select id="range-weeks" onchange="loadStaffRange()">
-            <option value="1">1 week</option>
-            <option value="2">2 weeks</option>
-            <option value="4" selected>4 weeks</option>
-            <option value="8">8 weeks</option>
-            <option value="12">12 weeks</option>
-          </select>
+          <div class="range-controls-label">Staff</div>
+          <div class="staff-grid" id="range-staff"></div>
+          <div class="range-controls-label">Weeks</div>
+          <div class="staff-grid" id="range-weeks"></div>
         </div>
         <div id="range-container"></div>
       </div>
@@ -807,50 +801,71 @@
       </div>
     `;
     document.getElementById('header-sub').textContent = range;
-    summaryWeekStart = data.week_start;
-    populateRangeStaff();
-    loadStaffRange();
+    loadRangeCard();
   }
 
   // ── Staff multi-week totals ────────────────────────────────────────────────
 
-  let summaryWeekStart = null;
+  const rangeStaff = new Set();
+  let rangeWeeks = null;
 
-  function populateRangeStaff() {
-    const sel = document.getElementById('range-staff');
-    const prev = sel.value;
-    sel.innerHTML = staffList.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
-    if (staffList.some(s => String(s.id) === prev)) sel.value = prev;
+  async function loadRangeCard() {
+    const weeks = await (await fetch('/api/weeks')).json();
+    if (rangeWeeks === null) rangeWeeks = new Set(weeks.slice(0, 4));
+    if (!rangeStaff.size && staffList.length) rangeStaff.add(staffList[0].id);
+
+    document.getElementById('range-staff').innerHTML = staffList.map(s => `
+      <div class="staff-chip ${rangeStaff.has(s.id) ? 'selected' : ''}" onclick="toggleRange(rangeStaff, ${s.id})">${s.name}</div>
+    `).join('');
+    document.getElementById('range-weeks').innerHTML = weeks.length ? weeks.map(ws => `
+      <div class="staff-chip ${rangeWeeks.has(ws) ? 'selected' : ''}" onclick="toggleRange(rangeWeeks, '${ws}')">${fmtWeekRange(strToDate(ws))}</div>
+    `).join('') : '<div class="summary-shifts">No weeks with data yet.</div>';
+    loadRangeTotals();
   }
 
-  async function loadStaffRange() {
+  function toggleRange(set, value) {
+    set.has(value) ? set.delete(value) : set.add(value);
+    loadRangeCard();
+  }
+
+  async function loadRangeTotals() {
     const container = document.getElementById('range-container');
-    const staffId = document.getElementById('range-staff').value;
-    if (!staffId || !summaryWeekStart) { container.innerHTML = '<div class="summary-empty">No staff yet.</div>'; return; }
-    const weeks = document.getElementById('range-weeks').value;
-    const res = await fetch(`/api/staff/${staffId}/totals?weeks=${weeks}&end=${summaryWeekStart}`);
-    const data = await res.json();
+    const label = document.getElementById('range-label');
+    if (!rangeStaff.size || !rangeWeeks.size) {
+      label.textContent = '';
+      container.innerHTML = '<div class="summary-empty">Select at least one staff member and one week.</div>';
+      return;
+    }
+    const params = new URLSearchParams({ staff: [...rangeStaff].join(','), weeks: [...rangeWeeks].join(',') });
+    const data = await (await fetch(`/api/totals?${params}`)).json();
+    label.textContent = `${rangeWeeks.size} week${rangeWeeks.size !== 1 ? 's' : ''}`;
 
-    const oldest = strToDate(data.weeks[data.weeks.length - 1].week_start);
-    const newest = strToDate(data.weeks[0].week_start);
-    const newestSunday = new Date(newest); newestSunday.setDate(newestSunday.getDate() + 6);
-    document.getElementById('range-label').textContent = `${fmtDate(oldest)} – ${fmtDate(newestSunday)}`;
-
-    const amountCells = (cash, card, color) => `
+    const plural = n => `${n} shift${n !== 1 ? 's' : ''}`;
+    const amountCells = (cash, card, style) => `
       <div class="summary-amounts">
-        <div class="summary-amount-cell"><div class="summary-amount"${color}>${fmtMoney(cash)}</div></div>
-        <div class="summary-amount-cell"><div class="summary-amount"${color}>${fmtMoney(card)}</div></div>
-        <div class="summary-amount-cell"><div class="summary-amount"${color}>${fmtMoney(cash + card)}</div></div>
+        <div class="summary-amount-cell"><div class="summary-amount"${style}>${fmtMoney(cash)}</div></div>
+        <div class="summary-amount-cell"><div class="summary-amount"${style}>${fmtMoney(card)}</div></div>
+        <div class="summary-amount-cell"><div class="summary-amount"${style}>${fmtMoney(cash + card)}</div></div>
       </div>`;
+    const small = ' style="font-size:14px;color:var(--muted)"';
 
-    const rows = data.weeks.map(w => `
+    const blocks = data.staff.map(p => `
       <div class="summary-row">
         <div class="summary-name-col">
-          <div class="summary-name" style="font-size:13px">${fmtWeekRange(strToDate(w.week_start))}</div>
-          <div class="summary-shifts">${w.shifts} shift${w.shifts !== 1 ? 's' : ''}</div>
+          <div class="summary-name">${p.name}</div>
+          <div class="summary-shifts">${plural(p.shifts)}</div>
         </div>
-        ${amountCells(w.cash, w.card, '')}
-      </div>`).join('');
+        ${amountCells(p.cash, p.card, '')}
+      </div>
+      ${p.weeks.map(w => `
+        <div class="summary-row range-week-row">
+          <div class="summary-name-col">
+            <div style="font-size:13px;white-space:nowrap">${fmtWeekRange(strToDate(w.week_start))}</div>
+            <div class="summary-shifts">${plural(w.shifts)}</div>
+          </div>
+          ${amountCells(w.cash, w.card, small)}
+        </div>`).join('')}
+    `).join('');
 
     container.innerHTML = `
       <div class="summary-col-headers">
@@ -859,14 +874,15 @@
         <div class="summary-col-header">Card</div>
         <div class="summary-col-header">Total</div>
       </div>
-      ${rows}
+      ${blocks}
+      ${data.staff.length > 1 ? `
       <div class="summary-row" style="background:#FBF5F5">
         <div class="summary-name-col">
-          <div class="summary-name" style="color:var(--muted)">${data.name} total</div>
-          <div class="summary-shifts">${data.shifts} shift${data.shifts !== 1 ? 's' : ''}</div>
+          <div class="summary-name" style="color:var(--muted)">Combined</div>
+          <div class="summary-shifts">${plural(data.shifts)}</div>
         </div>
         ${amountCells(data.cash, data.card, ' style="color:var(--text)"')}
-      </div>`;
+      </div>` : ''}`;
   }
 
   // ── History ────────────────────────────────────────────────────────────────

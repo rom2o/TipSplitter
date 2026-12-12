@@ -282,44 +282,50 @@ def get_summary(week_start):
                     'restored_from': restored[0].source if restored else None})
 
 
-@app.route('/api/staff/<int:staff_id>/totals', methods=['GET'])
+@app.route('/api/totals', methods=['GET'])
 @login_required
-def get_staff_totals(staff_id):
-    staff = Staff.query.get_or_404(staff_id)
+def get_totals():
     try:
-        weeks = int(request.args.get('weeks', 4))
-        end = datetime.strptime(request.args['end'], '%Y-%m-%d').date()
-    except (KeyError, ValueError):
-        return jsonify({'error': 'weeks (int) and end (YYYY-MM-DD) required'}), 400
-    weeks = max(1, min(weeks, 52))
-    end = end - timedelta(days=end.weekday())
-    week_starts = [(end - timedelta(weeks=i)).strftime('%Y-%m-%d') for i in range(weeks)]
+        staff_ids = [int(x) for x in request.args.get('staff', '').split(',') if x]
+        week_starts = [datetime.strptime(x, '%Y-%m-%d').strftime('%Y-%m-%d')
+                       for x in request.args.get('weeks', '').split(',') if x]
+    except ValueError:
+        return jsonify({'error': 'staff=1,2&weeks=YYYY-MM-DD,... required'}), 400
+    week_starts = sorted(set(week_starts), reverse=True)[:104]
+    staff = Staff.query.filter(Staff.id.in_(staff_ids)).order_by(Staff.name).all()
 
-    per_week = {ws: {'week_start': ws, 'cash': 0.0, 'card': 0.0, 'shifts': 0} for ws in week_starts}
+    per = {s.id: {ws: {'week_start': ws, 'cash': 0.0, 'card': 0.0, 'shifts': 0} for ws in week_starts}
+           for s in staff}
     shifts = (Shift.query.join(ShiftStaff)
-              .filter(Shift.week_start.in_(week_starts), ShiftStaff.staff_id == staff_id)
-              .all())
+              .filter(Shift.week_start.in_(week_starts), ShiftStaff.staff_id.in_(per.keys()))
+              .distinct().all())
     for shift in shifts:
-        n = len(shift.workers)
-        w = per_week[shift.week_start]
-        w['cash'] += shift.cash_tips / n
-        w['card'] += shift.card_tips * (1 - CARD_DEDUCTION) / n
-        w['shifts'] += 1
-
+        worker_ids = [ss.staff_id for ss in shift.workers]
+        for sid in worker_ids:
+            if sid in per:
+                w = per[sid][shift.week_start]
+                w['cash'] += shift.cash_tips / len(worker_ids)
+                w['card'] += shift.card_tips * (1 - CARD_DEDUCTION) / len(worker_ids)
+                w['shifts'] += 1
     for r in RestoredWeekTotal.query.filter(RestoredWeekTotal.week_start.in_(week_starts),
-                                           RestoredWeekTotal.staff_id == staff_id):
-        w = per_week[r.week_start]
+                                           RestoredWeekTotal.staff_id.in_(per.keys())):
+        w = per[r.staff_id][r.week_start]
         w['cash'] += r.cash
         w['card'] += r.card
         w['shifts'] += r.shifts
 
-    rows = [per_week[ws] for ws in week_starts]
+    result = []
+    for s in staff:
+        rows = [per[s.id][ws] for ws in week_starts]
+        result.append({'id': s.id, 'name': s.name, 'weeks': rows,
+                       'cash': sum(r['cash'] for r in rows),
+                       'card': sum(r['card'] for r in rows),
+                       'shifts': sum(r['shifts'] for r in rows)})
     return jsonify({
-        'name': staff.name,
-        'weeks': rows,
-        'cash': sum(r['cash'] for r in rows),
-        'card': sum(r['card'] for r in rows),
-        'shifts': sum(r['shifts'] for r in rows),
+        'staff': result,
+        'cash': sum(r['cash'] for r in result),
+        'card': sum(r['card'] for r in result),
+        'shifts': sum(r['shifts'] for r in result),
     })
 
 

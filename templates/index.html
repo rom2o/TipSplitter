@@ -449,6 +449,8 @@
       </div>
       <p class="section-title">Current Staff</p>
       <div id="staff-list-container"></div>
+      <p class="section-title">Backup</p>
+      <button class="print-btn" onclick="window.location.href='/api/backup'">Download full backup</button>
     </div>
 
   </div><!-- /content -->
@@ -782,6 +784,7 @@
           <h2>Weekly Tips Summary</h2>
           <span class="wk">${range}</span>
         </div>
+        ${data.restored_from ? `<div class="summary-empty" style="padding:8px 14px;font-size:12px;text-align:left">Includes totals restored from ${data.restored_from} (no per-shift detail).</div>` : ''}
         ${active.length ? `
           <div class="summary-col-headers">
             <div class="spacer"></div>

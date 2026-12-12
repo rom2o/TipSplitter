@@ -2,6 +2,7 @@ from flask import Flask, render_template, request, jsonify, session, Response
 import os
 import csv
 import io
+import json
 from datetime import date, timedelta, datetime
 from flask_sqlalchemy import SQLAlchemy
 from functools import wraps
@@ -59,6 +60,19 @@ class DayNote(db.Model):
     day = db.Column(db.Integer, nullable=False)
     note = db.Column(db.Text, default='')
     __table_args__ = (db.UniqueConstraint('week_start', 'day'),)
+
+
+# Per-staff weekly totals recovered without shift detail (e.g. from screenshots after the
+# 2026-12-12 data loss). card is already after CARD_DEDUCTION.
+class RestoredWeekTotal(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    week_start = db.Column(db.String(10), nullable=False)
+    staff_id = db.Column(db.Integer, db.ForeignKey('staff.id'), nullable=False)
+    cash = db.Column(db.Float, default=0)
+    card = db.Column(db.Float, default=0)
+    shifts = db.Column(db.Integer, default=0)
+    source = db.Column(db.String(100), default='')
+    __table_args__ = (db.UniqueConstraint('week_start', 'staff_id'),)
 
 
 with app.app_context():
@@ -255,9 +269,17 @@ def get_summary(week_start):
                 totals[sid]['card'] += card_per
                 totals[sid]['shifts'] += 1
 
+    restored = RestoredWeekTotal.query.filter_by(week_start=week_start).all()
+    for r in restored:
+        if r.staff_id in totals:
+            totals[r.staff_id]['cash'] += r.cash
+            totals[r.staff_id]['card'] += r.card
+            totals[r.staff_id]['shifts'] += r.shifts
+
     result = sorted(totals.values(), key=lambda x: -(x['cash'] + x['card']))
     notes_list = [{'day': n.day, 'note': n.note} for n in notes if n.note]
-    return jsonify({'staff': result, 'week_start': week_start, 'notes': notes_list})
+    return jsonify({'staff': result, 'week_start': week_start, 'notes': notes_list,
+                    'restored_from': restored[0].source if restored else None})
 
 
 @app.route('/api/staff/<int:staff_id>/totals', methods=['GET'])
@@ -284,6 +306,13 @@ def get_staff_totals(staff_id):
         w['card'] += shift.card_tips * (1 - CARD_DEDUCTION) / n
         w['shifts'] += 1
 
+    for r in RestoredWeekTotal.query.filter(RestoredWeekTotal.week_start.in_(week_starts),
+                                           RestoredWeekTotal.staff_id == staff_id):
+        w = per_week[r.week_start]
+        w['cash'] += r.cash
+        w['card'] += r.card
+        w['shifts'] += r.shifts
+
     rows = [per_week[ws] for ws in week_starts]
     return jsonify({
         'name': staff.name,
@@ -299,11 +328,26 @@ def get_staff_totals(staff_id):
 @app.route('/api/weeks', methods=['GET'])
 @login_required
 def get_weeks():
-    weeks = (db.session.query(Shift.week_start)
-             .distinct()
-             .order_by(Shift.week_start.desc())
-             .all())
-    return jsonify([w[0] for w in weeks])
+    weeks = {w[0] for w in db.session.query(Shift.week_start).distinct()}
+    weeks |= {w[0] for w in db.session.query(RestoredWeekTotal.week_start).distinct()}
+    return jsonify(sorted(weeks, reverse=True))
+
+
+@app.route('/api/backup')
+@login_required
+def backup():
+    def rows(model):
+        return [{c.name: getattr(r, c.name) for c in model.__table__.columns} for r in model.query.all()]
+    data = {
+        'created_at': datetime.now().isoformat(timespec='seconds'),
+        'staff': rows(Staff),
+        'shift': rows(Shift),
+        'shift_staff': rows(ShiftStaff),
+        'day_note': rows(DayNote),
+        'restored_week_total': rows(RestoredWeekTotal),
+    }
+    return Response(json.dumps(data, indent=1), mimetype='application/json',
+                    headers={'Content-Disposition': f'attachment;filename=tipsplitter_backup_{date.today()}.json'})
 
 
 # ── CSV Export ─────────────────────────────────────────────────────────────────
@@ -332,6 +376,8 @@ def export_csv(week_start):
                 totals[sid]['card'] += card_per
                 totals[sid]['shifts'] += 1
 
+        distributable = shift.cash_tips + shift.card_tips * (1 - CARD_DEDUCTION)
+        per_person = distributable / len(worker_ids)
         key = (shift.day, shift.shift_type)
         workers_names = [s.name for s in staff_list if s.id in worker_ids]
         day_details[key] = {
@@ -341,6 +387,12 @@ def export_csv(week_start):
             'workers': workers_names,
             'per_person': per_person
         }
+
+    for r in RestoredWeekTotal.query.filter_by(week_start=week_start):
+        if r.staff_id in totals:
+            totals[r.staff_id]['cash'] += r.cash
+            totals[r.staff_id]['card'] += r.card
+            totals[r.staff_id]['shifts'] += r.shifts
 
     monday = datetime.strptime(week_start, '%Y-%m-%d')
     sunday = monday + timedelta(days=6)

@@ -11,7 +11,8 @@ Single-restaurant tip splitting PWA. Julien uses it to split daily card/cash tip
 ## Key config (Railway env vars)
 - `APP_PIN` — the login PIN (default 1234 if not set)
 - `SECRET_KEY` — Flask session secret
-- `DATABASE_URL` — set automatically by Railway Postgres plugin
+- `DATABASE_URL` — `${{Postgres.DATABASE_URL}}` (Railway project `balanced-surprise`, service "Julien's Tips Splitter"). The app refuses to start on Railway with SQLite: container disk is wiped on every deploy, which lost all data on 2026-12-12.
+- Note: this folder's Railway CLI link points at the wrong project (overa); use `railway link -p balanced-surprise` or `-s` carefully
 
 ## Architecture
 - `app.py` — all backend logic (~530 lines): models, auth, shift API, CSV import/export
@@ -23,6 +24,7 @@ Single-restaurant tip splitting PWA. Julien uses it to split daily card/cash tip
 - `Shift` — week_start (YYYY-MM-DD, always a Monday), day (0=Mon…6=Sun), shift_type (lunch/dinner), cash_tips, card_tips
 - `ShiftStaff` — many-to-many: which staff worked which shift
 - `DayNote` — optional note per day
+- `RestoredWeekTotal` — per-staff weekly totals with no shift detail (card already after deduction), recovered from screenshots for weeks of 16, 23, 30 Nov 2026. Included in summary, history, multi-week totals, CSV
 
 ## Business logic
 - Card tips are reduced by 30% before splitting (CARD_DEDUCTION = 0.30, hardcoded in app.py)
@@ -38,6 +40,8 @@ Single-restaurant tip splitting PWA. Julien uses it to split daily card/cash tip
 - Summary, history, CSV export
 - PWA (installable on iPhone)
 - Timezone fix (all dates use local time, not UTC)
+- Multi-week staff totals (Summary tab)
+- Full JSON backup download (Staff tab, `/api/backup`)
 
 ## Backlog (no priority set)
 - [ ] Configurable card deduction % in UI (currently hardcoded 30%)

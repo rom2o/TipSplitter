@@ -253,6 +253,40 @@ def get_summary(week_start):
     return jsonify({'staff': result, 'week_start': week_start, 'notes': notes_list})
 
 
+@app.route('/api/staff/<int:staff_id>/totals', methods=['GET'])
+@login_required
+def get_staff_totals(staff_id):
+    staff = Staff.query.get_or_404(staff_id)
+    try:
+        weeks = int(request.args.get('weeks', 4))
+        end = datetime.strptime(request.args['end'], '%Y-%m-%d').date()
+    except (KeyError, ValueError):
+        return jsonify({'error': 'weeks (int) and end (YYYY-MM-DD) required'}), 400
+    weeks = max(1, min(weeks, 52))
+    end = end - timedelta(days=end.weekday())
+    week_starts = [(end - timedelta(weeks=i)).strftime('%Y-%m-%d') for i in range(weeks)]
+
+    per_week = {ws: {'week_start': ws, 'cash': 0.0, 'card': 0.0, 'shifts': 0} for ws in week_starts}
+    shifts = (Shift.query.join(ShiftStaff)
+              .filter(Shift.week_start.in_(week_starts), ShiftStaff.staff_id == staff_id)
+              .all())
+    for shift in shifts:
+        n = len(shift.workers)
+        w = per_week[shift.week_start]
+        w['cash'] += shift.cash_tips / n
+        w['card'] += shift.card_tips * (1 - CARD_DEDUCTION) / n
+        w['shifts'] += 1
+
+    rows = [per_week[ws] for ws in week_starts]
+    return jsonify({
+        'name': staff.name,
+        'weeks': rows,
+        'cash': sum(r['cash'] for r in rows),
+        'card': sum(r['card'] for r in rows),
+        'shifts': sum(r['shifts'] for r in rows),
+    })
+
+
 # ── History ────────────────────────────────────────────────────────────────────
 
 @app.route('/api/weeks', methods=['GET'])

@@ -11,8 +11,15 @@ app = Flask(__name__)
 CARD_DEDUCTION = 0.30
 
 DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///tips.db')
-if DATABASE_URL.startswith('postgres://'):
-    DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql://', 1)
+# SQLAlchemy 2.1+ defaults postgresql:// to psycopg (v3); we ship psycopg2
+for prefix in ('postgres://', 'postgresql://'):
+    if DATABASE_URL.startswith(prefix):
+        DATABASE_URL = 'postgresql+psycopg2://' + DATABASE_URL[len(prefix):]
+        break
+
+# Railway containers have no persistent disk: SQLite there is wiped on every deploy
+if os.environ.get('RAILWAY_ENVIRONMENT') and DATABASE_URL.startswith('sqlite'):
+    raise RuntimeError('Refusing to start on Railway with SQLite: set DATABASE_URL to the Postgres service')
 
 app.config['SQLALCHEMY_DATABASE_URI'] = DATABASE_URL
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
